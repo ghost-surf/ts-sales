@@ -122,6 +122,7 @@ export default function Sales() {
   // New client form
   const [newClient, setNewClient] = useState({
     name: "",
+    nuit: "",
     address: "",
     phone: "",
     email: ""
@@ -161,7 +162,7 @@ export default function Sales() {
     try {
       const created = await addClient(newClient);
       setSelectedClient(created.id);
-      setNewClient({ name: "", address: "", phone: "", email: "" });
+      setNewClient({ name: "", nuit: "", address: "", phone: "", email: "" });
       setShowNewClientForm(false);
 
       toast({
@@ -384,6 +385,11 @@ export default function Sales() {
                         placeholder="Nome do cliente"
                         value={newClient.name}
                         onChange={(e) => setNewClient({ ...newClient, name: e.target.value })}
+                      />
+                      <Input
+                        placeholder="NUIT"
+                        value={newClient.nuit}
+                        onChange={(e) => setNewClient({ ...newClient, nuit: e.target.value })}
                       />
                       <div className="grid grid-cols-2 gap-2">
                         <Input
