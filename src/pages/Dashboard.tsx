@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Layout } from "@/components/Layout/Layout";
 import { MetricCard } from "@/components/Dashboard/MetricCard";
 import { StockAlerts } from "@/components/Dashboard/StockAlerts";
+import { AnalyticsCharts } from "@/components/Dashboard/AnalyticsCharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -14,7 +15,7 @@ import {
   Users,
   Receipt,
   AlertTriangle,
-  Euro,
+  Banknote,
   FileText,
 } from "lucide-react";
 
@@ -107,12 +108,12 @@ export default function Dashboard() {
             title="Vendas Hoje"
             value={formatCurrency(summary.todaySales)}
             subtitle={`${summary.todayInvoicesCount} faturas pagas`}
-            icon={Euro}
+            icon={Banknote}
             variant="success"
           />
           <MetricCard
             title="Produtos em Stock"
-            value={summary.totalStockUnits.toString()}
+            value={summary.totalStockUnits.toLocaleString("pt-PT", { maximumFractionDigits: 2 })}
             subtitle={`${summary.totalProducts} produtos diferentes`}
             icon={Package}
           />
@@ -283,6 +284,8 @@ export default function Dashboard() {
             </CardContent>
           </Card>
         </div>
+
+        <AnalyticsCharts />
       </div>
     </Layout>
   );

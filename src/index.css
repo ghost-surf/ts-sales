@@ -36,6 +36,10 @@
     --warning: 45 95% 55%;
     --warning-foreground: 45 85% 15%;
     --destructive: 0 85% 60%;
+    /* Categorical chart series (validated colorblind-safe order) */
+    --chart-series-1: #257de0;
+    --chart-series-2: #f47230;
+    --chart-series-3: #00b894;
     --destructive-foreground: 0 0% 100%;
 
     --border: 215 15% 88%;
@@ -103,6 +107,9 @@
     --warning: 45 95% 65%;
     --warning-foreground: 45 85% 15%;
     --destructive: 0 62.8% 30.6%;
+    --chart-series-1: #338ced;
+    --chart-series-2: #e76624;
+    --chart-series-3: #00a888;
     --destructive-foreground: 210 40% 98%;
 
     --border: 217.2 32.6% 17.5%;
