@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Layout } from "@/components/Layout/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -7,13 +7,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
-import { DollarSign, FileText, Users, Package, Download, Receipt, TrendingUp, AlertTriangle } from "lucide-react";
+import { DollarSign, FileText, Users, Package, Download, Receipt, TrendingUp, AlertTriangle, FileDown, Loader2 } from "lucide-react";
 import { Bar, BarChart, Cell, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useToast } from "@/hooks/use-toast";
 import { useData } from "@/contexts/DataContext";
 import { usePagination } from "@/hooks/use-pagination";
 import { TablePagination } from "@/components/TablePagination";
 import { formatCurrency } from "@/lib/format";
+import { downloadXlsx, type SheetCell, type SheetRow } from "@/lib/spreadsheet";
+import { downloadElementAsPdf } from "@/lib/export-pdf";
 
 const STATUS_COLOR: Record<string, string> = {
   ok: "hsl(var(--primary))",
@@ -27,6 +29,8 @@ export default function Reports() {
   const [clientFilter, setClientFilter] = useState("all");
   const [reportType, setReportType] = useState("sales");
   const { toast } = useToast();
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const fromDate = useMemo(() => {
     const date = new Date();
@@ -92,14 +96,20 @@ export default function Reports() {
     return clients
       .filter((c) => clientFilter === "all" || c.id === clientFilter)
       .map((client) => {
+        // Canceled invoices are not owed, so they must not count as invoiced or open balance.
         const clientInvoices = documents.filter(
-          (d) => d.type === "FACT" && d.clientId === client.id && new Date(d.createdAt) >= fromDate
+          (d) =>
+            d.type === "FACT" &&
+            d.status !== "canceled" &&
+            d.clientId === client.id &&
+            new Date(d.createdAt) >= fromDate
         );
+        const invoiceIds = new Set(clientInvoices.map((i) => i.id));
         const totalInvoiced = clientInvoices.reduce((sum, i) => sum + i.total, 0);
+        // Received is measured against the same invoices so that the open balance is consistent.
         const totalReceived = payments
-          .filter((p) => new Date(p.paymentDate) >= fromDate)
           .flatMap((p) => p.documents)
-          .filter((alloc) => alloc.document?.clientId === client.id)
+          .filter((alloc) => invoiceIds.has(alloc.documentId))
           .reduce((sum, alloc) => sum + alloc.amount, 0);
         return {
           clientId: client.id,
@@ -199,11 +209,118 @@ export default function Reports() {
     totalItems: lowStockTotalItems,
   } = usePagination(lowStockProducts);
 
-  const handleExportReport = () => {
-    toast({
-      title: "Relatório Exportado",
-      description: "O relatório foi exportado com sucesso!",
-    });
+  const handleExportReport = async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const periodLabel = `Últimos ${dateRange} dias`;
+    const clientLabel =
+      clientFilter === "all" ? "Todos os Clientes" : clients.find((c) => c.id === clientFilter)?.name ?? "";
+    const statusLabel: Record<string, string> = { ok: "OK", low: "Stock Baixo", out: "Sem Stock" };
+    const title = (text: string, ...rest: SheetCell[]): SheetRow => ({ style: "title", cells: [text, ...rest] });
+    const header = (...cells: SheetCell[]): SheetRow => ({ style: "header", cells });
+    const total = (...cells: SheetCell[]): SheetRow => ({ style: "total", cells });
+
+    let filename: string;
+    let sheetName: string;
+    let rows: SheetRow[];
+
+    switch (reportType) {
+      case "inventory":
+        filename = `relatorio-inventario-${today}.xlsx`;
+        sheetName = "Inventário";
+        rows = [
+          title("Relatório de Inventário"),
+          ["Total de Produtos", stockData.totalProducts],
+          ["Stock Baixo", stockData.lowStock],
+          ["Valor Total em Stock (MT)", stockData.totalValue],
+          [],
+          header("Produto", "Stock", "Limite Stock Baixo", "Preço (MT)", "Valor em Stock (MT)", "Estado"),
+          ...[...products]
+            .sort((a, b) => b.price * b.stock - a.price * a.stock)
+            .map((p) => {
+              const status = p.stock <= 0 ? "out" : p.stock <= p.lowStockThreshold ? "low" : "ok";
+              return [p.name, p.stock, p.lowStockThreshold, p.price, p.price * p.stock, statusLabel[status]];
+            }),
+        ];
+        break;
+      case "clients":
+        filename = `relatorio-clientes-${today}.xlsx`;
+        sheetName = "Clientes";
+        rows = [
+          title("Vendas, Faturas e Recibos por Cliente"),
+          ["Período", periodLabel],
+          ["Cliente", clientLabel],
+          [],
+          header("Cliente", "Nº Faturas", "Total Faturado (MT)", "Total Recebido (MT)", "Saldo em Aberto (MT)"),
+          ...clientBreakdown.map((r) => [r.clientName, r.invoiceCount, r.totalInvoiced, r.totalReceived, r.balance]),
+          total(
+            "TOTAL",
+            clientBreakdown.reduce((s, r) => s + r.invoiceCount, 0),
+            clientBreakdown.reduce((s, r) => s + r.totalInvoiced, 0),
+            clientBreakdown.reduce((s, r) => s + r.totalReceived, 0),
+            clientBreakdown.reduce((s, r) => s + r.balance, 0)
+          ),
+        ];
+        break;
+      case "monthly":
+        filename = `relatorio-mensal-${selectedMonth}.xlsx`;
+        sheetName = "Mensal";
+        rows = [
+          title("Relatório Mensal", selectedMonth),
+          ["Valor Líquido Total (MT)", monthlyReport.netTotal],
+          ["Valor do IVA Total (MT)", monthlyReport.vatTotal],
+          ["Quantidade de Vendas Feitas", monthlyReport.salesCount],
+          [],
+          title("Produtos que Mais Saíram"),
+          header("Produto", "Qtd Vendida"),
+          ...monthlyReport.topProducts.map((p) => [p.name, p.quantity]),
+          [],
+          title("Produtos com Baixo Stock"),
+          header("Produto", "Stock Atual", "Limite"),
+          ...lowStockProducts.map((p) => [p.name, p.stock, p.lowStockThreshold]),
+        ];
+        break;
+      default:
+        filename = `relatorio-vendas-${today}.xlsx`;
+        sheetName = "Vendas";
+        rows = [
+          title("Relatório de Vendas"),
+          ["Período", periodLabel],
+          ["Cliente", clientLabel],
+          ["Total de Vendas (MT)", salesData.total],
+          ["Número de Vendas", salesData.count],
+          ["Ticket Médio (MT)", salesData.avgTicket],
+          [],
+          header("Data", "Cliente", "Total (MT)"),
+          ...[...paidInvoices]
+            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+            .map((inv) => [new Date(inv.createdAt).toLocaleDateString("pt-PT"), inv.clientName, inv.total]),
+          total("TOTAL", "", salesData.total),
+        ];
+    }
+
+    try {
+      await downloadXlsx(filename, sheetName, rows);
+      toast({ title: "Relatório Exportado", description: `Ficheiro ${filename} descarregado.` });
+    } catch (error) {
+      console.error(error);
+      toast({ title: "Erro ao exportar", description: "Não foi possível gerar o ficheiro Excel.", variant: "destructive" });
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!pageRef.current) return;
+    setExportingPdf(true);
+    try {
+      const tabName: Record<string, string> = { sales: "vendas", inventory: "inventario", clients: "clientes", monthly: "mensal" };
+      const filename = `relatorio-${tabName[reportType] ?? reportType}-${new Date().toISOString().slice(0, 10)}.pdf`;
+      await downloadElementAsPdf(pageRef.current, filename);
+      toast({ title: "PDF Descarregado", description: `Ficheiro ${filename} descarregado.` });
+    } catch (error) {
+      console.error(error);
+      toast({ title: "Erro ao gerar PDF", description: "Não foi possível capturar a página.", variant: "destructive" });
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const chartTooltipStyle = {
@@ -215,16 +332,22 @@ export default function Reports() {
 
   return (
     <Layout>
-      <div className="space-y-6">
+      <div ref={pageRef} className="space-y-6">
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-3xl font-bold text-foreground">Relatórios</h1>
             <p className="text-muted-foreground">Análise de desempenho e estatísticas do negócio</p>
           </div>
-          <Button onClick={handleExportReport}>
-            <Download className="h-4 w-4 mr-2" />
-            Exportar
-          </Button>
+          <div className="flex gap-2" data-export-ignore>
+            <Button variant="outline" onClick={handleDownloadPdf} disabled={exportingPdf}>
+              {exportingPdf ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <FileDown className="h-4 w-4 mr-2" />}
+              Baixar PDF
+            </Button>
+            <Button onClick={handleExportReport}>
+              <Download className="h-4 w-4 mr-2" />
+              Exportar
+            </Button>
+          </div>
         </div>
 
         <Card>
